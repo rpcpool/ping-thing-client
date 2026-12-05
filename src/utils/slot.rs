@@ -15,6 +15,21 @@ pub struct SlotSnapshot {
     pub observed_at: Instant,
 }
 
+/// Publishes `slot` only when it is higher than the published slot.
+/// A late first-shred event for an older slot must not move `slot_sent` back.
+fn publish_slot(slot_tx: &watch::Sender<Option<SlotSnapshot>>, slot: u64) -> bool {
+    slot_tx.send_if_modified(|current| {
+        if current.is_some_and(|snapshot| slot <= snapshot.value) {
+            return false;
+        }
+        *current = Some(SlotSnapshot {
+            value: slot,
+            observed_at: Instant::now(),
+        });
+        true
+    })
+}
+
 /// Watches slot updates via gRPC subscription
 pub async fn watch_slot(
     mut grpc_client: GeyserGrpcClient,
@@ -55,12 +70,7 @@ pub async fn watch_slot(
                         // Only update slot on FIRST_SHRED_RECEIVED status
                         if let Ok(status) = SlotStatus::try_from(slot_update.status) {
                             if status == SlotStatus::SlotFirstShredReceived {
-                                let slot = slot_update.slot;
-
-                                slot_tx.send_replace(Some(SlotSnapshot {
-                                    value: slot,
-                                    observed_at: Instant::now(),
-                                }));
+                                publish_slot(&slot_tx, slot_update.slot);
                             }
                         }
                     }
@@ -83,4 +93,39 @@ pub async fn watch_slot(
         "[Slot Watcher] Stream ended after processing {:?} messages",
         message_count
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn published(slot_rx: &watch::Receiver<Option<SlotSnapshot>>) -> Option<u64> {
+        slot_rx.borrow().map(|snapshot| snapshot.value)
+    }
+
+    #[test]
+    fn publishes_first_slot() {
+        let (slot_tx, slot_rx) = watch::channel(None);
+        assert!(publish_slot(&slot_tx, 100));
+        assert_eq!(published(&slot_rx), Some(100));
+    }
+
+    #[test]
+    fn publishes_higher_slot() {
+        let (slot_tx, slot_rx) = watch::channel(None);
+        publish_slot(&slot_tx, 100);
+        assert!(publish_slot(&slot_tx, 101));
+        assert_eq!(published(&slot_rx), Some(101));
+    }
+
+    #[test]
+    fn ignores_older_and_repeated_slots() {
+        let (slot_tx, mut slot_rx) = watch::channel(None);
+        publish_slot(&slot_tx, 100);
+        slot_rx.mark_unchanged();
+        assert!(!publish_slot(&slot_tx, 95));
+        assert!(!publish_slot(&slot_tx, 100));
+        assert_eq!(published(&slot_rx), Some(100));
+        assert!(!slot_rx.has_changed().unwrap());
+    }
 }
