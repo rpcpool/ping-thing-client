@@ -5,7 +5,7 @@ use solana_sdk::hash::Hash;
 use std::collections::HashMap;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
-use yellowstone_grpc_client::GeyserGrpcClient;
+use yellowstone_grpc_client::{GeyserGrpcClient, ReconnectEvent};
 use yellowstone_grpc_proto::prelude::{
     subscribe_update::UpdateOneof, CommitmentLevel, SubscribeRequest,
     SubscribeRequestFilterBlocksMeta,
@@ -37,8 +37,8 @@ pub async fn watch_blockhash(
         ..Default::default()
     };
 
-    let mut stream = grpc_client
-        .subscribe_once(subscribe_request)
+    let (_, mut stream) = grpc_client
+        .subscribe_with_reconnect(Some(subscribe_request))
         .await
         .context("Failed to create block_meta subscription")?;
     let _ = ready_tx.send(());
@@ -48,7 +48,9 @@ pub async fn watch_blockhash(
     // Process stream updates
     while let Some(message) = stream.next().await {
         match message {
-            Ok(msg) => {
+            // The client logs the disconnect and reconnects.
+            Ok(ReconnectEvent::Disconnected(_)) => {}
+            Ok(ReconnectEvent::Update(msg)) => {
                 if let Some(UpdateOneof::BlockMeta(block_meta_update)) = msg.update_oneof {
                     let blockhash_str = block_meta_update.blockhash;
                     // Parse blockhash from base58 string

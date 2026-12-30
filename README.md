@@ -25,7 +25,7 @@ Failed on-chain transactions are intentionally filtered out by the gRPC subscrip
 
 ## Requirements
 
-- Rust 1.96.0. The repository toolchain file selects it automatically through `rustup`.
+- Rust 1.99.1. The repository toolchain file selects it automatically through `rustup`.
 - A Solana RPC endpoint.
 - A Yellowstone gRPC endpoint that provides block metadata, slot, and transaction subscriptions.
 - A funded Solana wallet. The wallet pays transaction fees.
