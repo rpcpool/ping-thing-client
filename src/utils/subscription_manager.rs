@@ -5,7 +5,7 @@ use solana_pubkey::Pubkey;
 use std::collections::HashMap;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
-use yellowstone_grpc_client::GeyserGrpcClient;
+use yellowstone_grpc_client::{GeyserGrpcClient, ReconnectEvent};
 use yellowstone_grpc_proto::prelude::{
     subscribe_update::UpdateOneof, CommitmentLevel, SubscribeRequest,
     SubscribeRequestFilterTransactions,
@@ -38,6 +38,7 @@ pub async fn watch_transactions(
             account_exclude: vec![],
             account_required: vec![wallet_pubkey.to_string()],
             token_accounts: None,
+            cuckoo_account_include: None,
         },
     );
 
@@ -47,8 +48,8 @@ pub async fn watch_transactions(
         ..Default::default()
     };
 
-    let mut stream = grpc_client
-        .subscribe_once(subscribe_request)
+    let (_, mut stream) = grpc_client
+        .subscribe_with_reconnect(Some(subscribe_request))
         .await
         .context("Failed to create transaction subscription")?;
 
@@ -57,7 +58,9 @@ pub async fn watch_transactions(
 
     while let Some(message) = stream.next().await {
         match message {
-            Ok(msg) => {
+            // The client logs the disconnect and reconnects.
+            Ok(ReconnectEvent::Disconnected(_)) => {}
+            Ok(ReconnectEvent::Update(msg)) => {
                 if let Some(UpdateOneof::Transaction(tx_update)) = msg.update_oneof {
                     if let Some(transaction) = tx_update.transaction {
                         notify_if_active_signature_matches(
